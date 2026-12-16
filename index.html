@@ -132,6 +132,7 @@
   .walk-result.ok .band { background: #1f6b3a; }
   .walk-result.warn .band { background: #8a5a0c; }
   .walk-result.bad .band { background: #8f2a2a; }
+  .walk-result.card .band { background: #2b4c8c; }
   .walk-result .hint { font-size: 13px; color: var(--dim); margin: 8px 2px 6px; }
   .walk-result .sku { padding: 8px 2px; border-top: 1px solid var(--line); }
   .walk-result .sku .t { display: block; font-size: 15px; }
@@ -145,6 +146,11 @@
   #gunPanel { padding: 10px 12px; border-bottom: 1px solid var(--line); }
   .gun-prompt { font-size: 16px; padding: 12px 14px; border-radius: 10px; background: var(--panel); }
   .gun-prompt.bad { background: #8f2a2a; }
+  .partBar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px 12px;
+             border-bottom: 1px solid var(--line); }
+  .partBar button { font-size: 15px; font-weight: 600; padding: 14px 4px; border-radius: 10px;
+                    border: 2px solid #2b4c8c; background: var(--panel); color: inherit; }
+  .partBar button.on { background: #2b4c8c; color: #fff; }
   #gunInput { margin-top: 8px; width: 100%; font-size: 13px; padding: 6px 10px; border-radius: 8px;
               border: 1px dashed var(--line); background: transparent; color: var(--dim);
               font-family: Menlo, Consolas, monospace; }
@@ -225,6 +231,12 @@
     <div id="gunPrompt" class="gun-prompt">Ready. Scan the barcode in the corner of a shelf sign.</div>
     <input id="gunInput" type="text" inputmode="none" autocomplete="off" autocapitalize="off"
            autocorrect="off" spellcheck="false" placeholder="scanner input" aria-label="Scanner input">
+  </div>
+  <div id="partBar" class="partBar" aria-label="Where you are in the store">
+    <button data-part="AISLE">New aisle</button>
+    <button data-part="WALL">Back wall</button>
+    <button data-part="SIDE2">Other side</button>
+    <button data-part="END">Aisle end</button>
   </div>
   <div id="walkResult" class="walk-result"></div>
   <input id="walkPhotoInput" type="file" accept="image/*" capture="environment" hidden>

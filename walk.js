@@ -36,6 +36,27 @@ const STATUS = {
   unknown: { label: "NOT IN LINNWORKS",   hint: "no SKU carries this number",    cls: "bad" },
 };
 
+/* Zig-zag cards (Jason, 16 Dec 2026). Four printed Code 39 cards tell the office
+   which part of the store the next signs are in, so the route tool can set the
+   pickers' order: both sides of an aisle in one pass, snaking past the back wall.
+   A card is saved as its own record (code "#KIND-<time>", marker KIND) and is
+   never looked up in the catalogue. Older app versions ignore the cards. */
+const CARDS = {
+  AISLE: { label: "NEW AISLE",  next: "first side, walking towards the back wall" },
+  WALL:  { label: "BACK WALL",  next: "back wall section facing this aisle" },
+  SIDE2: { label: "OTHER SIDE", next: "other side, walking back to the front" },
+  END:   { label: "AISLE END",  next: "aisle-end display; scan the next card when you carry on" },
+};
+
+export function cardOf(raw) {
+  const s = String(raw || "").trim().toUpperCase().replace(/^\*+|\*+$/g, "");
+  const m = /^WF-?(AISLE|WALL|SIDE2|END)$/.exec(s);
+  return m ? m[1] : null;
+}
+
+let part = null;         // last card scanned on this walk
+let aisleNo = 0;         // AISLE cards scanned on this walk
+
 let ctx = null;          // { lookup(code), lookupEan(ean), built(), showScreen(name) }
 let pendingUnknown = null;   // code waiting for a product-barcode scan (gun mode)
 let wakeLock = null;
@@ -130,14 +151,14 @@ function summarise(entries) {
 function beep(status) {
   try {
     if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-    const freq = { held: 1200, cpick: 800, zero: 800, unknown: 400, ean: 1500 }[status] || 600;
+    const freq = { held: 1200, cpick: 800, zero: 800, unknown: 400, ean: 1500, card: 1000 }[status] || 600;
     const osc = audio.createOscillator();
     const gain = audio.createGain();
     osc.frequency.value = freq;
     gain.gain.value = 0.15;
     osc.connect(gain).connect(audio.destination);
     osc.start();
-    osc.stop(audio.currentTime + (status === "unknown" ? 0.25 : 0.1));
+    osc.stop(audio.currentTime + (status === "unknown" || status === "card" ? 0.25 : 0.1));
   } catch (e) { /* no audio - the colour band still tells the story */ }
 }
 
@@ -230,6 +251,25 @@ async function handlePhotoFile(file) {
   gunFocus();
 }
 
+function syncPart(all) {
+  part = null; aisleNo = 0;
+  for (const r of all.slice().sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
+    if (!r.marker) continue;
+    part = r.marker;
+    if (r.marker === "AISLE") aisleNo += 1;
+  }
+}
+
+function showPart() {
+  document.querySelectorAll("#partBar button").forEach((b) =>
+    b.classList.toggle("on", b.dataset.part === part));
+}
+
+function partText() {
+  if (!part) return "";
+  return `Aisle ${aisleNo || "-"} · ${CARDS[part].next}. `;
+}
+
 function setGunPrompt() {
   const p = $("gunPrompt");
   if (!p) return;
@@ -238,11 +278,31 @@ function setGunPrompt() {
     p.textContent = `Item ${pendingUnknown} is not in Linnworks. Now scan the PRODUCT's own barcode, or scan the next sign to skip.`;
   } else {
     p.className = "gun-prompt";
-    p.textContent = "Ready. Scan the barcode in the corner of a shelf sign.";
+    p.textContent = partText() + "Ready. Scan the barcode in the corner of a shelf sign.";
   }
 }
 
+async function handleCard(kind, source) {
+  pendingUnknown = null;
+  const ts = new Date().toISOString();
+  const rec = { code: `#${kind}-${ts}`, marker: kind, ts, status: "marker", skus: [],
+                source, manual: source === "typed", seen: 1 };
+  await dbPut(rec);
+  part = kind;
+  if (kind === "AISLE") aisleNo += 1;
+  const card = $("walkResult");
+  card.className = "walk-result card";
+  card.innerHTML = `<div class="band">CARD: ${CARDS[kind].label}<span class="code">Aisle ${aisleNo || "-"}</span></div>
+    <div class="hint">Now scan the ${CARDS[kind].next}.</div>`;
+  beep("card");
+  setGunPrompt();
+  showPart();
+  refreshCount();
+}
+
 async function handleCode(raw, source) {
+  const kind = cardOf(raw);
+  if (kind) { await handleCard(kind, source); return; }
   const code = normaliseCode(raw);
   if (!code) return;
   pendingUnknown = null;
@@ -250,6 +310,9 @@ async function handleCode(raw, source) {
   const existing = await dbGet(code);
   if (existing) {
     existing.seen = (existing.seen || 1) + 1;
+    // Every repeat keeps its time, so the office can tell a product seen on an
+    // aisle end from the same product on its own shelf.
+    existing.also = (existing.also || []).concat(new Date().toISOString()).slice(-20);
     await dbPut(existing);
     await showResult(existing, true);
     beep(existing.status);
@@ -329,7 +392,7 @@ function releaseAwake() {
 
 async function refreshCount() {
   const all = await dbAll();
-  $("walkListBtn").textContent = `List (${all.length})`;
+  $("walkListBtn").textContent = `List (${all.filter((r) => !r.marker).length})`;
   return all;
 }
 
@@ -343,6 +406,7 @@ async function renderList() {
   for (const r of all) counts[r.status] = (counts[r.status] || 0) + 1;
   $("walkSummary").innerHTML = Object.keys(STATUS).map((k) =>
     `<span class="chip ${STATUS[k].cls}">${STATUS[k].label} ${counts[k] || 0}</span>`).join("") +
+    `<span class="chip">CARDS ${counts.marker || 0}</span>` +
     `<span class="chip">PHOTOS ${Object.keys(photos).length}</span>`;
   const list = $("walkRows");
   if (!all.length) {
@@ -350,6 +414,14 @@ async function renderList() {
     return;
   }
   list.innerHTML = all.map((r) => {
+    if (r.marker) {
+      return `<div class="row walk-row" data-code="${esc(r.code)}">
+        <div class="noimg">card</div>
+        <div class="body"><div class="t">CARD: ${esc((CARDS[r.marker] || { label: r.marker }).label)}</div>
+        <div class="m">${esc(String(r.ts).slice(11, 16))} UTC</div></div>
+        <button class="del" data-del="${esc(r.code)}" aria-label="Remove">×</button>
+      </div>`;
+    }
     const first = r.skus[0];
     let desc = first
       ? `${esc(first.t)}${r.skus.length > 1 ? ` (+${r.skus.length - 1} more)` : ""}`
@@ -415,7 +487,7 @@ async function exportFiles(all) {
   }
   const payload = {
     kind: "wildflower-costco-walk",
-    v: 3,
+    v: 4,
     exported: new Date().toISOString(),
     catalogue_built: ctx.built(),
     count: all.length,
@@ -518,7 +590,7 @@ async function sendToOffice() {
     }
     msg.textContent = `Sending ${all.length} scans…`;
     const { res, out } = await postSigned(OFFICE_URL, {
-      kind: "wildflower-costco-walk", v: 3, walk_id: id,
+      kind: "wildflower-costco-walk", v: 4, walk_id: id,
       exported: new Date().toISOString(), catalogue_built: ctx.built(),
       count: all.length, photos: photos.length, scans: all,
     });
@@ -550,7 +622,9 @@ export function initWalk(context) {
     $("walkResult").className = "walk-result";
     $("walkResult").innerHTML = `<div class="hint">Pull the trigger on the barcode in the corner of a shelf sign.</div>`;
     pendingUnknown = null;
+    syncPart(await dbAll());
     setGunPrompt();
+    showPart();
     await refreshCount();
     keepAwake();
     gunFocus();
@@ -581,6 +655,14 @@ export function initWalk(context) {
     }, 150);
   });
   $("gunPanel").addEventListener("click", gunFocus);
+  // Buttons do the same as scanning a printed card (Jason, 16 Dec 2026: no
+  // cards to carry). Focus goes straight back to the scanner input.
+  $("partBar").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-part]");
+    if (!b) return;
+    await handleCard(b.dataset.part, "button");
+    gunFocus();
+  });
 
   $("walkResult").addEventListener("click", (e) => {
     const b = e.target.closest("[data-photo]");
@@ -616,6 +698,8 @@ export function initWalk(context) {
     if (!btn) return;
     await dbDelete(btn.dataset.del);
     await photoDelete(btn.dataset.del);
+    syncPart(await dbAll());
+    showPart();
     await renderList();
     refreshCount();
   });
@@ -631,6 +715,8 @@ export function initWalk(context) {
     await dbClear();
     await photoClear();
     try { localStorage.removeItem(WALK_ID_KEY); } catch (e) {}
+    part = null; aisleNo = 0;
+    showPart();
     await renderList();
     refreshCount();
   });
