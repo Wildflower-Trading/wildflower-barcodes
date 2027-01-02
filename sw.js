@@ -2,7 +2,7 @@
    The product data is not cached here - app.js decrypts it once and keeps the
    plaintext in localStorage, so search works offline regardless. */
 
-const CACHE = "wf-barcodes-20270101063023";
+const CACHE = "wf-barcodes-20270102071557";
 const SHELL = [
   "./",
   "./index.html",
